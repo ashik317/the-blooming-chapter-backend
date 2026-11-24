@@ -1,0 +1,66 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="Project Default" />
+    <inspection_tool class="Eslint" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="PyArgumentListInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyPackageRequirementsInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredPackages">
+        <list>
+          <option value="amqp" />
+          <option value="asgiref" />
+          <option value="billiard" />
+          <option value="Brotli" />
+          <option value="celery" />
+          <option value="certifi" />
+          <option value="cffi" />
+          <option value="charset-normalizer" />
+          <option value="click" />
+          <option value="click-didyoumean" />
+          <option value="click-plugins" />
+          <option value="click-repl" />
+          <option value="cssselect2" />
+          <option value="Django" />
+          <option value="django-cors-headers" />
+          <option value="djangorestframework" />
+          <option value="djangorestframework_simplejwt" />
+          <option value="fonttools" />
+          <option value="idna" />
+          <option value="kombu" />
+          <option value="packaging" />
+          <option value="pillow" />
+          <option value="prompt_toolkit" />
+          <option value="psycopg" />
+          <option value="psycopg-binary" />
+          <option value="pycparser" />
+          <option value="pydyf" />
+          <option value="PyJWT" />
+          <option value="pyphen" />
+          <option value="python-dateutil" />
+          <option value="redis" />
+          <option value="requests" />
+          <option value="six" />
+          <option value="sqlparse" />
+          <option value="stripe" />
+          <option value="tinycss2" />
+          <option value="tinyhtml5" />
+          <option value="typing_extensions" />
+          <option value="tzdata" />
+          <option value="urllib3" />
+          <option value="vine" />
+          <option value="wcwidth" />
+          <option value="weasyprint" />
+          <option value="webencodings" />
+          <option value="zopfli" />
+          <option value="django-filter" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyUnresolvedReferencesInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredIdentifiers">
+        <list>
+          <option value="core.celery.*" />
+        </list>
+      </option>
+    </inspection_tool>
+  </profile>
+</component>

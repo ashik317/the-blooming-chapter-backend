@@ -1,0 +1,19 @@
+# Environment
+.env
+
+# Python cache / compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+
+# Django
+db.sqlite3
+media/
+private_media/
+staticfiles/
+
+# Virtual environments
+.venv/
+venv/
