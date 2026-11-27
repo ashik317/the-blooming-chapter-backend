@@ -1,18 +1,20 @@
+from urllib.parse import urlencode
 from django.conf import settings
-
 from apps.notifications.services import send_email
+from .tokens import make_reset_pair
 
-from .tokens import make_reset_pair, make_verify_token
 
-
-def send_verification_email(user):
-    url = f"{settings.FRONTEND_URL}/verify-email?token={make_verify_token(user)}"
+def send_verification_code_email(user, code, minutes):
+    # Button opens the code page with the email already filled in
+    url = f"{settings.FRONTEND_URL}/verify-email?{urlencode({'email': user.email})}"
     send_email(
         user.email,
-        "Verify your email",
-        f"Hi {user.display_name},\nWelcome to {settings.SITE_NAME}! Please confirm your email address. "
-        "The link is valid for 3 days.",
-        "Verify email",
+        f"Your verification code: {code}",
+        f"Hi {user.display_name},\nWelcome to {settings.SITE_NAME}! "
+        f"Your verification code is: {code}\n"
+        f"Enter it to confirm your email address. The code expires in {minutes} minutes. "
+        "If you didn't sign up, you can ignore this email.",
+        "Enter code",
         url,
     )
 

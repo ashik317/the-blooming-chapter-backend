@@ -46,12 +46,22 @@ class Command(BaseCommand):
         User = get_user_model()
         admin_email = os.environ.get("DJANGO_SUPERUSER_EMAIL", "admin@thebloomingchapter.local")
         admin_pass = os.environ.get("DJANGO_SUPERUSER_PASSWORD", "Admin@12345")
-        if not User.objects.filter(email=admin_email).exists():
-            User.objects.create_superuser(admin_email, admin_pass, full_name="Shop Admin")
+
+        # Director (superuser): create_superuser sets role=DIRECTOR and is_email_verified=True
+        if not User.objects.filter(email__iexact=admin_email).exists():
+            User.objects.create_superuser(admin_email, admin_pass, first_name="Shop", last_name="Admin")
             self.stdout.write(f"Admin: {admin_email} / {admin_pass}")
-        if not User.objects.filter(email="reader@thebloomingchapter.local").exists():
-            User.objects.create_user("reader@thebloomingchapter.local", "Reader@12345", full_name="Demo Reader",
-                                     is_email_verified=True, phone="01700000000")
+
+        # Customer: create_user sets role=CUSTOMER
+        if not User.objects.filter(email__iexact="reader@thebloomingchapter.local").exists():
+            User.objects.create_user(
+                "reader@thebloomingchapter.local",
+                "Reader@12345",
+                first_name="Demo",
+                last_name="Reader",
+                is_email_verified=True,
+                phone="01700000000",
+            )
             self.stdout.write("Customer: reader@thebloomingchapter.local / Reader@12345")
 
         cats = {n: Category.objects.get_or_create(name=n)[0] for n in ["Fiction", "Poetry", "Bangla Literature", "Self-help", "Children"]}

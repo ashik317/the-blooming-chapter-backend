@@ -26,7 +26,7 @@ urlpatterns = [
     path("api/notifications/", include("apps.notifications.urls")),
     path("api/chat/", include("apps.chat.urls")),
     path("api/dashboard/", include("apps.dashboard.urls")),
-    path("api/admin/", include("apps.core.admin_urls")),
+    # path("api/admin/", include("apps.core.admin_urls")),
 ]
 
 if settings.DEBUG:
