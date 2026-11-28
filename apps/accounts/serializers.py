@@ -1,11 +1,21 @@
 from django.conf import settings
+import logging
 from django.contrib.auth import authenticate, get_user_model, password_validation
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
+from rest_framework.exceptions import Throttled, APIException
 from rest_framework_simplejwt.tokens import RefreshToken
+from django.contrib.auth.hashers import make_password, check_password
+from django.utils import timezone
+
+from apps.accounts.code import send_verification_code, CodeError, check_verification_code
+from apps.accounts.emails import send_pending_code
+from apps.accounts.models import PendingRegistration
+from apps.notifications.services import notify
 
 User = get_user_model()
-
+logger = logging.getLogger(__name__)
 
 def tokens_for(user):
     """Create a new access + refresh token pair for this user."""
@@ -87,14 +97,19 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
+            "id",
             "email",
             "title",
             "first_name",
             "last_name",
             "phone",
+            "role",
+            "is_email_verified",
+            "created_at",
             "password",
             "confirm_password",
         ]
+        read_only_fields = ["id", "role", "is_email_verified", "created_at"]
         extra_kwargs = {
             "first_name": {"required": True, "allow_blank": False},
             "title": {"required": False},
@@ -117,20 +132,152 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         password = validated_data.pop("password")
-        return User.objects.create_user(password=password, **validated_data)
+        validated_data["phone"] = (validated_data.get("phone") or "").strip() or None
+
+        # Verification OFF: create the user right away
+        if not settings.REQUIRE_EMAIL_VERIFICATION:
+            user = User.objects.create_user(password=password, **validated_data)
+            self.detail = "Account created. You can log in now."
+            notify(
+                user,
+                f"Welcome to {settings.SITE_NAME}!",
+                "Explore books, coffee and flowers.",
+                kind="account",
+            )
+            return user
+
+        email = validated_data.pop("email")
+        pending, _ = PendingRegistration.objects.update_or_create(
+            email=email,
+            defaults={
+                "data": validated_data,
+                "password_hash": make_password(password),
+                "code_hash": "",
+                "attempts": 0,
+                "expires_at": timezone.now(),
+            },
+        )
+
+        try:
+            send_pending_code(pending)
+            self.detail = "We sent a 6-digit code to your email. Enter it to finish registration."
+        except Exception:
+            logger.exception("Could not send verification code to %s", email)
+            self.detail = (
+                "We couldn't send the verification email. "
+                "Please tap 'Resend code' to finish registration."
+            )
+        return pending
+
+    def to_representation(self, instance):
+        if isinstance(instance, PendingRegistration):
+            return {"email": instance.email}
+        return super().to_representation(instance)
+
+
+class EmailSendFailed(APIException):
+    status_code = 503
+    default_detail = "We couldn't send the email right now. Please try again in a minute."
 
 
 class VerifyEmailCodeSerializer(serializers.Serializer):
     email = serializers.EmailField()
-    code = serializers.RegexField(
-        r"^\d{6}$",
-        error_messages={"invalid": "Enter the 6-digit code."},
-    )
+    code = serializers.RegexField(r"^\d{6}$", error_messages={"invalid": "Enter the 6-digit code."})
+
+    def validate(self, attrs):
+        email = attrs["email"].strip().lower()
+        code = attrs["code"]
+        attrs["email"] = email
+
+        # New flow: pending sign-up
+        pending = PendingRegistration.objects.filter(email__iexact=email).first()
+        if pending:
+            if pending.is_expired():
+                raise serializers.ValidationError({"detail": "This code has expired. Tap 'Resend code'."})
+            if pending.attempts >= PendingRegistration.MAX_ATTEMPTS:
+                raise serializers.ValidationError({"detail": "Too many wrong attempts. Tap 'Resend code'."})
+            if not check_password(code, pending.code_hash):
+                pending.attempts += 1
+                pending.save(update_fields=["attempts"])
+                raise serializers.ValidationError({"detail": "Wrong code or email."})
+            attrs["pending"] = pending
+            return attrs
+
+        user = User.objects.filter(email__iexact=email).first()
+        if not user:
+            raise serializers.ValidationError({"detail": "Wrong code or email."})
+        if user.is_email_verified:
+            raise serializers.ValidationError({"detail": "Your email is already verified. You can log in."})
+        try:
+            check_verification_code(user, code)
+        except CodeError as exc:
+            raise serializers.ValidationError({"detail": str(exc)})
+        attrs["user"] = user
+        return attrs
+
+    def verify(self, request):
+        """Create the user (new flow) and return the response body."""
+        pending = self.validated_data.get("pending")
+        if not pending:
+            return {"detail": "Email verified. You can log in now."}
+
+        with transaction.atomic():
+            if User.objects.filter(email__iexact=pending.email).exists():
+                pending.delete()
+                raise serializers.ValidationError({"detail": "This email is already registered. Please log in."})
+            user = User.objects.create_user(email=pending.email, password=None, **pending.data)
+            user.password = pending.password_hash  # already hashed at sign-up
+            user.is_email_verified = True
+            user.save()
+            pending.delete()
+
+        notify(user, f"Welcome to {settings.SITE_NAME}!", "Explore books, coffee and flowers.", kind="account")
+
+        refresh = RefreshToken.for_user(user)
+        return {
+            "detail": "Email verified. Welcome!",
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "user": UserSerializer(user, context={"request": request}).data,
+        }
 
 
 class EmailSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
+    RESEND_SECONDS = 60
+
+    def resend(self):
+        email = self.validated_data["email"].strip().lower()
+
+        # New flow: pending sign-up
+        pending = PendingRegistration.objects.filter(email__iexact=email).first()
+        if pending:
+            sent_at = pending.expires_at - PendingRegistration.CODE_TTL
+            wait = self.RESEND_SECONDS - int((timezone.now() - sent_at).total_seconds())
+            if wait > 0:
+                raise Throttled(wait=wait, detail=f"Please wait {wait}s before asking for a new code.")
+            try:
+                send_pending_code(pending)
+            except Exception:
+                logger.exception("Could not resend code to %s", email)
+                raise EmailSendFailed()
+            return {"detail": f"A new 6-digit code was sent to {email}.", "resend_in": self.RESEND_SECONDS}
+
+
+        user = User.objects.filter(email__iexact=email).first()
+        if not user:
+            raise serializers.ValidationError({"detail": "No account found with this email."})
+        if user.is_email_verified:
+            raise serializers.ValidationError({"detail": "This email is already verified. You can log in."})
+        try:
+            send_verification_code(user)
+        except CodeError as exc:
+            raise Throttled(detail=str(exc))
+        except Exception:
+            logger.exception("Could not resend verification code to %s", email)
+            raise EmailSendFailed()
+        return {"detail": f"A new 6-digit code was sent to {email}.", "resend_in": self.RESEND_SECONDS}
 
 # Login/logout
 class LoginSerializer(serializers.Serializer):

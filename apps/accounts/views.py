@@ -1,18 +1,18 @@
 import logging
-from django.conf import settings
 from django.contrib.auth import get_user_model, password_validation
 from django.contrib.auth.models import update_last_login
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import generics, permissions, status
+from rest_framework import status
+from rest_framework.generics import ListCreateAPIView
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.core.permissions import IsStaff
 from apps.notifications.services import notify
 
 from .emails import send_password_reset_email
@@ -39,98 +39,41 @@ class AuthThrottleMixin:
     throttle_scope = "auth"
 
 
-class RegisterView(AuthThrottleMixin, generics.CreateAPIView):
+class RegisterView(AuthThrottleMixin, ListCreateAPIView):
+    queryset = User.objects.all().order_by("-created_at")
     serializer_class = RegisterSerializer
-    permission_classes = [permissions.AllowAny]
-
-    def perform_create(self, serializer):
-        user = serializer.save()
-        self.email_sent = True
-
-        if settings.REQUIRE_EMAIL_VERIFICATION:
-            try:
-                send_verification_code(user, enforce_cooldown=False)
-            except Exception:
-                logger.exception("Could not send verification email to %s", user.email)
-                self.email_sent = False
-
-        notify(
-            user,
-            f"Welcome to {settings.SITE_NAME}!",
-            "Explore books, coffee and flowers.",
-            kind="account",
-        )
+    permission_classes = [AllowAny]
 
     def create(self, request, *args, **kwargs):
-        super().create(request, *args, **kwargs)
-
-        if not settings.REQUIRE_EMAIL_VERIFICATION:
-            detail = "Account created. You can log in now."
-        elif self.email_sent:
-            detail = "Account created. We sent a 6-digit code to your email."
-        else:
-            detail = (
-                "Account created, but we couldn't send the verification email. "
-                "Please tap 'Resend code'."
-            )
-
-        return Response({"detail": detail}, status=status.HTTP_201_CREATED)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(
+            {"detail": serializer.detail},
+            status=status.HTTP_201_CREATED
+        )
 
 
-class VerifyEmailView(AuthThrottleMixin, generics.GenericAPIView):
-    serializer_class = VerifyEmailCodeSerializer
-    permission_classes = [permissions.AllowAny]
+class VerifyEmailView(AuthThrottleMixin, APIView):
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        ser = self.get_serializer(data=request.data)
+        ser = VerifyEmailCodeSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-
-        user = User.objects.filter(email__iexact=ser.validated_data["email"]).first()
-        if not user:
-            return Response({"detail": "Wrong code or email."}, status=400)
-        if user.is_email_verified:
-            return Response({"detail": "Your email is already verified. You can log in."})
-
-        try:
-            check_verification_code(user, ser.validated_data["code"])
-        except CodeError as exc:
-            return Response({"detail": str(exc)}, status=400)
-
-        return Response({"detail": "Email verified. You can log in now."})
+        return Response(ser.verify(request))
 
 
-class ResendVerificationView(AuthThrottleMixin, generics.GenericAPIView):
-    serializer_class = EmailSerializer
-    permission_classes = [permissions.AllowAny]
+class ResendVerificationView(AuthThrottleMixin, APIView):
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        ser = self.get_serializer(data=request.data)
+        ser = EmailSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        email = ser.validated_data["email"]
-
-        user = User.objects.filter(email__iexact=email).first()
-        if not user:
-            return Response({"detail": "No account found with this email."}, status=404)
-
-        if user.is_email_verified:
-            return Response({"detail": "This email is already verified. You can log in."}, status=400)
-
-        try:
-            send_verification_code(user)
-        except CodeError as exc:  # asked again too soon
-            return Response({"detail": str(exc)}, status=429)
-        except Exception:
-            logger.exception("Could not resend verification code to %s", user.email)
-            return Response(
-                {"detail": "We couldn't send the email right now. Please try again in a minute."},
-                status=503,
-            )
-
-        return Response({"detail": f"A new 6-digit code was sent to {user.email}.", "resend_in": 60})
+        return Response(ser.resend())
 
 
 class LoginView(AuthThrottleMixin, APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
     def post(self, request):
         ser = LoginSerializer(data=request.data, context={"request": request})
@@ -200,9 +143,9 @@ class LoginView(AuthThrottleMixin, APIView):
 #         return Response({**tokens_for(user), "user": UserSerializer(user).data})
 
 
-class LogoutView(generics.GenericAPIView):
+class LogoutView(APIView):
     serializer_class = RefreshSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         ser = self.get_serializer(data=request.data)
@@ -214,22 +157,18 @@ class LogoutView(generics.GenericAPIView):
         return Response({"detail": "Logged out."})
 
 
-class MeView(generics.RetrieveUpdateAPIView):
-    """GET your profile, PATCH to update it (name, phone, address, avatar...)."""
-
+class MeView(APIView):
     serializer_class = UserSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticated]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def get_object(self):
         return self.request.user
 
 
-class ChangePasswordView(generics.GenericAPIView):
-    """Change password; Google users with no password can SET one here."""
-
+class ChangePasswordView(APIView):
     serializer_class = ChangePasswordSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         ser = self.get_serializer(data=request.data)
@@ -240,9 +179,9 @@ class ChangePasswordView(generics.GenericAPIView):
         return Response({"detail": "Password updated."})
 
 
-class PasswordResetRequestView(AuthThrottleMixin, generics.GenericAPIView):
+class PasswordResetRequestView(AuthThrottleMixin, APIView):
     serializer_class = EmailSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
     def post(self, request):
         ser = self.get_serializer(data=request.data)
@@ -256,9 +195,9 @@ class PasswordResetRequestView(AuthThrottleMixin, generics.GenericAPIView):
         return Response({"detail": "If an account exists for this email, a reset link was sent."})
 
 
-class PasswordResetConfirmView(AuthThrottleMixin, generics.GenericAPIView):
+class PasswordResetConfirmView(AuthThrottleMixin, APIView):
     serializer_class = PasswordResetConfirmSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [AllowAny]
 
     def post(self, request):
         ser = self.get_serializer(data=request.data)

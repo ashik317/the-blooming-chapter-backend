@@ -1,5 +1,7 @@
 import os
 import uuid
+from datetime import timedelta
+from django.utils import timezone
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
@@ -135,6 +137,27 @@ class User(AbstractBaseUser, PermissionsMixin, CreatedAtUpdatedAtBaseModel):
         name = self.get_name()
         return f"{name or 'User'} - {self.email}"
 
+
+class PendingRegistration(CreatedAtUpdatedAtBaseModel):
+    """Sign-up waiting for email verification. Becomes a User only after the correct code."""
+    email = models.EmailField(unique=True, db_index=True)
+    data = models.JSONField(default=dict)  # title, first_name, last_name, phone
+    password_hash = models.CharField(max_length=255)
+    code_hash = models.CharField(max_length=255, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField()
+
+    CODE_TTL = timedelta(minutes=15)
+    MAX_ATTEMPTS = 5
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def is_expired(self):
+        return timezone.now() > self.expires_at
+
+    def __str__(self):
+        return f"Pending: {self.email}"
 
 
 class EmailVerificationCode(models.Model):
